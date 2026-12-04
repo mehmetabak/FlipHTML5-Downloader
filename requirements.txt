@@ -13,6 +13,6 @@ PyPDF2>=3.0.1
 fpdf>=1.7.2
 
 # Şifre Kırma ve Otomasyon Kütüphaneleri (v11 ile eklendi)
-playwright>=1.42.0
+playwright>=1.65.2
 nest_asyncio>=1.6.0
 lzstring>=1.0.4
