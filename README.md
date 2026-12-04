@@ -16,6 +16,10 @@ The **FlipHTML5 Downloader** is an advanced Python tool designed to download pub
 - **Image Conversion**: Converts downloaded images into standard JPEG format for robust PDF creation.
 - **Progress Tracking**: Provides real-time progress updates during image downloads.
 - **Flexible Page Range**: Allows specifying a range of pages or defaulting to the entire book.
+- **Download Presets**: Choose balanced, fast, or compact settings, or override worker and JPEG quality values.
+- **Memory-Aware PDF Creation**: Builds temporary page PDFs in chunks sized against available system memory.
+- **Run Logs**: Saves download and page-processing details to `download.log` in the output folder.
+- **Corrupt Image Handling**: Reports and excludes invalid images instead of failing the entire PDF.
 
 ## Installation
 
@@ -49,9 +53,14 @@ playwright install chromium
 
 Example command:
 ```sh
-python fliphtml5_downloader.py
+python fliphtml5_downloader.py --preset balanced
+python fliphtml5_downloader.py --preset compact --jpeg-quality 55 --max-workers 4
 
 ```
+
+Available presets are `balanced` (8 workers, JPEG quality 85), `fast` (15, 90), and `compact` (4, 60). `--max-workers` accepts values from 1 to 64 and `--jpeg-quality` accepts values from 1 to 95. Presets can be overridden with either option.
+
+The book ID and page identifiers are validated before they are used in request URLs or output paths. Image redirects are accepted only when they remain on `online.fliphtml5.com`. Each run writes an informational log to the selected output folder.
 
 
 3. **Final PDF**: Once the script finishes, the final PDF will be available in the specified folder.
@@ -64,21 +73,13 @@ You can easily run this tool without any local setup on [Google Colab](https://c
 
 Contributions to this project are welcome! If you have any suggestions or improvements, please fork the repository and submit a pull request.
 
-## 🚀 Upcoming Features & Enhancements
+## Testing
 
-* **Performance Improvements**
-* Enhanced multi-threading for even faster downloads.
-* Memory-based chunk optimization for quicker PDF creation.
-* Optional image compression for smaller PDF sizes.
+Run the unit tests with:
 
-
-* **Improved User Experience**
-* Simplified CLI with presets for common settings.
-* Detailed logging and progress bars for PDF generation.
-
-
-* **Advanced Error Handling**
-* Detection and exclusion of corrupt images during PDF creation.
+```sh
+python -m unittest discover -s tests
+```
 
 
 
