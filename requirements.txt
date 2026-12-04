@@ -6,7 +6,7 @@
 # Temel İndirme ve İşleme Kütüphaneleri
 requests>=2.31.0
 pillow>=10.3.0
-tqdm>=4.66.0
+tqdm>=4.70.1
 PyPDF2>=3.0.1
 
 # PDF Oluşturma (Gelecekte fpdf2'ye geçilebilir)
