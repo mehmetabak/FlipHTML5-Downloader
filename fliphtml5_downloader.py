@@ -1,3 +1,4 @@
+import argparse
 import nest_asyncio
 nest_asyncio.apply() # Colab'daki asyncio loop hatasını çözer
 
@@ -11,6 +12,7 @@ import base64
 import urllib.parse
 import zlib
 import asyncio
+import logging
 
 # 1. Bağımlılık Kontrolü
 try:
@@ -54,6 +56,11 @@ USER_AGENTS = [
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Version/14.1.2 Safari/605.1.15'
 ]
 MAX_THREADS = 15
+PRESETS = {
+    "balanced": {"max_workers": 8, "jpeg_quality": 85},
+    "fast": {"max_workers": 15, "jpeg_quality": 90},
+    "compact": {"max_workers": 4, "jpeg_quality": 60},
+}
 
 # --- Dil Metinleri ---
 LANGUAGES = {
@@ -218,8 +225,30 @@ def run_playwright_sync(book_id, STRINGS):
     return asyncio.run(extract_via_playwright(book_id, STRINGS))
 
 # --- DOSYA İNDİRME VE PDF ---
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Download public FlipHTML5 book pages.")
+    parser.add_argument("--preset", choices=PRESETS, default="balanced")
+    parser.add_argument("--max-workers", type=int)
+    parser.add_argument("--jpeg-quality", type=int)
+    args = parser.parse_args(argv)
+    if args.max_workers is not None and not 1 <= args.max_workers <= 64:
+        parser.error("--max-workers must be between 1 and 64")
+    if args.jpeg_quality is not None and not 1 <= args.jpeg_quality <= 95:
+        parser.error("--jpeg-quality must be between 1 and 95")
+    preset = PRESETS[args.preset]
+    args.max_workers = args.max_workers or preset["max_workers"]
+    args.jpeg_quality = args.jpeg_quality or preset["jpeg_quality"]
+    return args
+
+
+def valid_book_id(book_id):
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", book_id))
+
+
 def download_image(args):
-    session, page_id, book_id, folder_name, skip_existing = args
+    session, page_id, book_id, folder_name, skip_existing, jpeg_quality = args
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+        return "failed", None
     image_path_jpg = os.path.join(folder_name, f"{page_id}.jpg")
 
     if skip_existing and os.path.exists(image_path_jpg):
@@ -233,10 +262,16 @@ def download_image(args):
             url = f"https://online.fliphtml5.com/{book_id}/files/{folder}/{page_id}.{ext}"
             try:
                 response = session.get(url, headers=headers, timeout=20, stream=True)
-                if response.status_code == 200:
-                    with Image.open(response.raw) as img:
-                        img.convert("RGB").save(image_path_jpg, "JPEG")
-                    return "downloaded", None
+                try:
+                    final_host = urllib.parse.urlparse(response.url).hostname
+                    if response.status_code == 200 and final_host == "online.fliphtml5.com":
+                        with Image.open(response.raw) as img:
+                            img.convert("RGB").save(
+                                image_path_jpg, "JPEG", quality=jpeg_quality, optimize=True
+                            )
+                        return "downloaded", None
+                finally:
+                    response.close()
             except Exception:
                 continue
                 
@@ -244,12 +279,27 @@ def download_image(args):
     failed_url = f"https://online.fliphtml5.com/{book_id}/files/large/{page_id}.webp"
     return "failed", failed_url
 
+def _pdf_chunk_size():
+    try:
+        available_bytes = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        available_bytes = 512 * 1024 * 1024
+    return max(1, min(50, available_bytes // (128 * 1024 * 1024)))
+
+
 def convert_images_to_pdf(folder_name, pdf_name, page_order, STRINGS):
     print(STRINGS["converting_to_pdf"])
-    temp_pdf_files, merger = [], PdfMerger()
+    temp_pdf_files, chunk_files = [], []
+    chunk_size = _pdf_chunk_size()
     for i, page_id in enumerate(tqdm(page_order, desc=STRINGS["creating_pdf_pages"])):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+            logging.getLogger("fliphtml5_downloader").warning(
+                "Skipping unsafe page identifier %r", page_id
+            )
+            continue
         image_path = os.path.join(folder_name, f"{page_id}.jpg")
         if not os.path.exists(image_path): continue
+        temp_pdf_path = os.path.join(folder_name, f"~temp_{i}.pdf")
         try:
             with Image.open(image_path) as img:
                 w, h = img.size
@@ -257,27 +307,48 @@ def convert_images_to_pdf(folder_name, pdf_name, page_order, STRINGS):
                 pdf = FPDF(unit="pt", format=(w * 72 / dpi[0], h * 72 / dpi[1]))
                 pdf.add_page()
                 pdf.image(image_path, 0, 0, w * 72 / dpi[0], h * 72 / dpi[1])
-                temp_pdf_path = os.path.join(folder_name, f"~temp_{i}.pdf")
                 pdf.output(temp_pdf_path)
                 temp_pdf_files.append(temp_pdf_path)
         except Exception as e:
             print(STRINGS["error_image_processing"].format(filename=os.path.basename(image_path), error=e), file=sys.stderr)
+            if os.path.exists(temp_pdf_path):
+                os.remove(temp_pdf_path)
+            logging.getLogger("fliphtml5_downloader").warning(
+                "Skipping invalid image %s: %s", image_path, e
+            )
             
     if not temp_pdf_files:
         print(STRINGS["error_no_images_to_process"], file=sys.stderr)
         return
-        
-    print(STRINGS["merging_pdf_pages"])
-    for pdf_file in temp_pdf_files: merger.append(pdf_file)
-    merger.write(pdf_name)
-    merger.close()
-    
-    for pdf_file in temp_pdf_files:
-        try: os.remove(pdf_file)
-        except OSError: pass
-    print(STRINGS["pdf_success"].format(pdf_name=pdf_name))
 
-def main():
+    try:
+        for chunk_index, start in enumerate(range(0, len(temp_pdf_files), chunk_size)):
+            chunk_path = os.path.join(folder_name, f"~chunk_{chunk_index}.pdf")
+            chunk_files.append(chunk_path)
+            merger = PdfMerger()
+            try:
+                for pdf_file in temp_pdf_files[start:start + chunk_size]:
+                    merger.append(pdf_file)
+                merger.write(chunk_path)
+            finally:
+                merger.close()
+
+        print(STRINGS["merging_pdf_pages"])
+        merger = PdfMerger()
+        try:
+            for chunk_path in chunk_files:
+                merger.append(chunk_path)
+            merger.write(pdf_name)
+        finally:
+            merger.close()
+        print(STRINGS["pdf_success"].format(pdf_name=pdf_name))
+    finally:
+        for temp_file in temp_pdf_files + chunk_files:
+            try: os.remove(temp_file)
+            except OSError: pass
+
+def main(argv=None):
+    args = parse_args(argv)
     lang_choice = ""
     while lang_choice not in ['en', 'tr']:
         lang_choice = input("Select language / Dil seçin (en/tr): ").lower().strip()
@@ -289,7 +360,9 @@ def main():
     print(STRINGS["instructions_line2"])
 
     book_id = input(STRINGS["prompt_book_id"]).strip()
-    if '/' not in book_id or len(book_id.split('/')) != 2: print(STRINGS["warn_id_format"])
+    if not valid_book_id(book_id):
+        print(STRINGS["warn_id_format"], file=sys.stderr)
+        return
 
     all_pages = []
     
@@ -382,6 +455,15 @@ def main():
     skip_existing = input(STRINGS["prompt_skip_existing"]).lower().startswith(STRINGS["skip_yes"])
 
     os.makedirs(folder_name, exist_ok=True)
+    logger = logging.getLogger("fliphtml5_downloader")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = logging.FileHandler(
+            os.path.join(folder_name, "download.log"), encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+    logger.info("Starting download for book %s with preset %s", book_id, args.preset)
 
     if not (1 <= start_page <= total_pages and start_page <= end_page <= total_pages):
         print(STRINGS["error_invalid_range"].format(total_pages=total_pages), file=sys.stderr)
@@ -392,25 +474,37 @@ def main():
 
     with requests.Session() as session:
         session.headers.update({'User-Agent': random.choice(USER_AGENTS)})
-        tasks = [(session, page, book_id, folder_name, skip_existing) for page in pages_to_download]
+        tasks = [
+            (session, page, book_id, folder_name, skip_existing, args.jpeg_quality)
+            for page in pages_to_download
+        ]
         d, s, f, first_err_url = 0, 0, 0, None
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_THREADS) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.max_workers) as executor:
             future_to_page = {executor.submit(download_image, task): task[1] for task in tasks}
             p_bar = tqdm(concurrent.futures.as_completed(future_to_page), total=len(tasks), desc=STRINGS["progress_downloading"])
             for future in p_bar:
                 try:
                     res, url = future.result()
-                    if res == "downloaded": d += 1
-                    elif res == "skipped": s += 1
+                    if res == "downloaded":
+                        d += 1
+                        logger.info("Downloaded page %s", future_to_page[future])
+                    elif res == "skipped":
+                        s += 1
+                        logger.info("Skipped existing page %s", future_to_page[future])
                     else:
                         f += 1
+                        logger.warning("Failed to download page %s", future_to_page[future])
                         if first_err_url is None: first_err_url = url
                     p_bar.set_postfix_str(f"{STRINGS['progress_downloaded']}: {d}, {STRINGS['progress_skipped']}: {s}, {STRINGS['progress_failed']}: {f}")
                 except Exception:
                     f += 1
+                    logger.exception(
+                        "Unexpected failure downloading page %s", future_to_page[future]
+                    )
 
     print(STRINGS["download_complete"].format(downloaded=d, skipped=s, failed=f))
+    logger.info("Download finished: downloaded=%d skipped=%d failed=%d", d, s, f)
     if first_err_url: print(STRINGS["first_fail_url"].format(url=first_err_url))
 
     if d > 0 or (s > 0 and not os.path.exists(pdf_name)):
