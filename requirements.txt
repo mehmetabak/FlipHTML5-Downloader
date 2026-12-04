@@ -5,7 +5,7 @@
 
 # Temel İndirme ve İşleme Kütüphaneleri
 requests>=2.31.0
-pillow>=10.3.0
+pillow>=13.0.0
 tqdm>=4.66.0
 PyPDF2>=3.0.1
 
